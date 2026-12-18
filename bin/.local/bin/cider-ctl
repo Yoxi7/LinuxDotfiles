@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+"""Adapt MPRIS/playerctl metadata to the JSON shape used by Quickshell."""
+
+import sys
+import json
+import shutil
+import subprocess
+
+
+def run_cmd(args):
+    try:
+        return subprocess.check_output(args, text=True, stderr=subprocess.DEVNULL).strip()
+    except Exception:
+        return ""
+
+
+def playerctl(args, player=None):
+    command = ["playerctl"]
+    if player:
+        command.extend(["--player", player])
+    command.extend(args)
+    return run_cmd(command)
+
+
+def select_player():
+    players = playerctl(["--list-all"]).splitlines()
+    fallback = ""
+    for name in players:
+        if name == "playerctld":
+            continue
+        title = playerctl(["metadata", "--format", "{{title}}"], name)
+        if not fallback and title:
+            fallback = name
+        if playerctl(["status"], name).lower() == "playing" and title:
+            return name
+    return fallback
+
+
+def get_metadata():
+    if not shutil.which("playerctl"):
+        return {"status": "error", "error": "playerctl not installed"}
+
+    player = select_player()
+    if not player:
+        return {"status": "error", "error": "no active players"}
+
+    status_str = playerctl(["status"], player).lower()
+    title = playerctl(["metadata", "--format", "{{title}}"], player)
+    artist = playerctl(["metadata", "--format", "{{artist}}"], player)
+    album = playerctl(["metadata", "--format", "{{album}}"], player)
+    art_url = playerctl(["metadata", "--format", "{{mpris:artUrl}}"], player)
+    pos_str = playerctl(["position"], player)
+    dur_str = playerctl(["metadata", "--format", "{{mpris:length}}"], player)
+
+    try:
+        pos = float(pos_str)
+    except Exception:
+        pos = 0.0
+
+    try:
+        dur_ms = int(dur_str) / 1000.0
+    except Exception:
+        dur_ms = 0.0
+
+    return {
+        "status": "ok",
+        "player": player,
+        "info": {
+            "name": title,
+            "artistName": artist,
+            "albumName": album,
+            "artwork": {"url": art_url},
+            "isPlaying": status_str == "playing",
+            "durationInMillis": dur_ms,
+            "currentPlaybackTime": pos
+        }
+    }
+
+
+def main():
+    if len(sys.argv) < 2 or sys.argv[1] == "metadata":
+        print(json.dumps(get_metadata()))
+        return
+
+    player = select_player()
+    if not player:
+        return
+
+    cmd = sys.argv[1]
+    if cmd in ("play-pause", "toggle"):
+        playerctl(["play-pause"], player)
+    elif cmd == "next":
+        playerctl(["next"], player)
+    elif cmd in ("prev", "previous"):
+        playerctl(["previous"], player)
+    elif cmd == "seek" and len(sys.argv) > 2:
+        playerctl(["position", sys.argv[2]], player)
+    elif cmd == "volume":
+        if len(sys.argv) > 2:
+            playerctl(["volume", sys.argv[2]], player)
+        else:
+            print(playerctl(["volume"], player) or "1.0")
+
+
+if __name__ == "__main__":
+    main()

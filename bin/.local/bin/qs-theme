@@ -1,0 +1,482 @@
+#!/usr/bin/env python3
+import argparse
+import colorsys
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from copy import deepcopy
+from pathlib import Path
+
+HOME = Path.home()
+STATE_FILE = HOME / ".local/state/qs-lite-theme.json"
+CACHE_DIR = HOME / ".cache/qs-lite"
+THEME_FILE = CACHE_DIR / "theme.json"
+GTK_CACHE = CACHE_DIR / "gtk.css"
+ROFI_CACHE = CACHE_DIR / "rofi.rasi"
+ACCENT_FILE = CACHE_DIR / "accent.json"
+
+COLOR_ROLES = (
+    "background", "surface", "surfaceHigh", "surfaceHighest",
+    "primary", "accent", "text", "muted", "faint", "border",
+    "danger", "success", "warning",
+)
+
+PRESETS = {
+    "graphite": {"name": "Графит", "seed": "#b7a4d6", "dark": True, "neutral": True},
+    "dynamic-dark": {"name": "Обои · тёмная", "dark": True, "dynamic": True},
+    "dynamic-light": {"name": "Обои · светлая", "dark": False, "dynamic": True},
+    "sakura": {"name": "Сакура", "seed": "#e68aa9", "dark": True},
+    "ocean": {"name": "Океан", "seed": "#72a7e8", "dark": True},
+    "forest": {"name": "Лес", "seed": "#7dbb9a", "dark": True},
+    "paper": {"name": "Бумага", "seed": "#80658f", "dark": False},
+}
+
+DEFAULT_STATE = {"preset": "graphite", "seed": "#b7a4d6", "custom": {}}
+
+
+def normalize_hex(value):
+    value = value.strip()
+    if re.fullmatch(r"#[0-9a-fA-F]{3}", value):
+        value = "#" + "".join(c * 2 for c in value[1:])
+    if not re.fullmatch(r"#[0-9a-fA-F]{6}", value):
+        raise ValueError(f"ожидается цвет #RRGGBB, получено: {value}")
+    return value.lower()
+
+
+def hls_hex(hue, lightness, saturation):
+    r, g, b = colorsys.hls_to_rgb(hue % 1, max(0, min(1, lightness)), max(0, min(1, saturation)))
+    return f"#{round(r * 255):02x}{round(g * 255):02x}{round(b * 255):02x}"
+
+
+def rgb_hex(rgb):
+    return "#" + "".join(f"{max(0, min(255, round(v))):02x}" for v in rgb)
+
+
+def contrast_color(value):
+    value = value.lstrip("#")
+    channels = [int(value[i:i + 2], 16) / 255 for i in (0, 2, 4)]
+    linear = [v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4 for v in channels]
+    luminance = sum(v * w for v, w in zip(linear, (0.2126, 0.7152, 0.0722)))
+    return "#15131a" if luminance > 0.25 else "#ffffff"
+
+
+def make_palette(seed, dark, neutral=False):
+    seed = normalize_hex(seed)
+    r, g, b = (int(seed[i:i + 2], 16) / 255 for i in (1, 3, 5))
+    hue, _, source_saturation = colorsys.rgb_to_hls(r, g, b)
+    saturation = 0.28 if neutral else max(0.24, min(0.68, source_saturation))
+    surface_saturation = 0.025 if neutral else min(0.16, saturation * 0.22)
+
+    if dark:
+        palette = {
+            "background": hls_hex(hue, 0.065, surface_saturation),
+            "surface": hls_hex(hue, 0.095, surface_saturation),
+            "surfaceHigh": hls_hex(hue, 0.135, surface_saturation),
+            "surfaceHighest": hls_hex(hue, 0.185, surface_saturation),
+            "primary": hls_hex(hue, 0.80, saturation * 0.72),
+            "accent": hls_hex(hue, 0.68, saturation),
+            "text": hls_hex(hue, 0.91, min(0.09, surface_saturation)),
+            "muted": hls_hex(hue, 0.68, min(0.10, surface_saturation + 0.02)),
+            "faint": hls_hex(hue, 0.48, min(0.08, surface_saturation)),
+            "border": hls_hex(hue, 0.25, surface_saturation),
+            "danger": "#ffb4ab",
+            "success": "#a9d7b6",
+            "warning": "#e8c787",
+            "blue": hls_hex(hue + 0.10, 0.75, 0.48),
+            "cyan": hls_hex(hue + 0.43, 0.72, 0.38),
+        }
+    else:
+        palette = {
+            "background": hls_hex(hue, 0.965, surface_saturation),
+            "surface": hls_hex(hue, 0.935, surface_saturation),
+            "surfaceHigh": hls_hex(hue, 0.895, surface_saturation),
+            "surfaceHighest": hls_hex(hue, 0.84, surface_saturation),
+            "primary": hls_hex(hue, 0.40, saturation * 0.82),
+            "accent": hls_hex(hue, 0.48, saturation),
+            "text": hls_hex(hue, 0.15, min(0.12, surface_saturation + 0.03)),
+            "muted": hls_hex(hue, 0.36, min(0.10, surface_saturation + 0.02)),
+            "faint": hls_hex(hue, 0.53, min(0.08, surface_saturation)),
+            "border": hls_hex(hue, 0.75, surface_saturation),
+            "danger": "#ba1a1a",
+            "success": "#27653a",
+            "warning": "#765a18",
+            "blue": hls_hex(hue + 0.10, 0.43, 0.52),
+            "cyan": hls_hex(hue + 0.43, 0.40, 0.45),
+        }
+
+    palette.update({
+        "dark": dark,
+        "seed": seed,
+        "red": palette["danger"],
+        "green": palette["success"],
+        "yellow": palette["warning"],
+        "magenta": palette["primary"],
+        "brightBlack": palette["faint"],
+        "brightWhite": palette["text"],
+    })
+    return palette
+
+
+def extract_seed(image_path):
+    from PIL import Image
+    with Image.open(image_path) as image:
+        image = image.convert("RGB")
+        image.thumbnail((128, 128))
+        quantized = image.quantize(colors=12, method=Image.Quantize.FASTOCTREE)
+        palette = quantized.getpalette()
+        candidates = []
+        for count, index in quantized.getcolors() or []:
+            rgb = palette[index * 3:index * 3 + 3]
+            if len(rgb) != 3:
+                continue
+            h, lightness, saturation = colorsys.rgb_to_hls(*(v / 255 for v in rgb))
+            if lightness < 0.12 or lightness > 0.92:
+                continue
+            color_weight = 0.35 + saturation * 1.8
+            middle_weight = 1 - abs(lightness - 0.55) * 0.65
+            candidates.append((count * color_weight * middle_weight, rgb))
+        if not candidates:
+            raise ValueError("не удалось выделить цвет обоев")
+        return rgb_hex(max(candidates, key=lambda item: item[0])[1])
+
+
+def read_json(path, default):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, json.JSONDecodeError, OSError):
+        return deepcopy(default)
+
+
+def write_text(path, content, atomic=False):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        if path.read_text(encoding="utf-8") == content:
+            return False
+    except (FileNotFoundError, OSError):
+        pass
+    if atomic:
+        fd, temporary = tempfile.mkstemp(prefix=path.name + ".", dir=path.parent)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(content)
+            os.replace(temporary, path)
+        finally:
+            if os.path.exists(temporary):
+                os.unlink(temporary)
+    else:
+        path.write_text(content, encoding="utf-8")
+    return True
+
+
+def write_json(path, data, atomic=False):
+    return write_text(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n", atomic)
+
+
+def load_state():
+    state = read_json(STATE_FILE, DEFAULT_STATE)
+    if state.get("preset") not in PRESETS:
+        state["preset"] = DEFAULT_STATE["preset"]
+    try:
+        state["seed"] = normalize_hex(state.get("seed", DEFAULT_STATE["seed"]))
+    except ValueError:
+        state["seed"] = DEFAULT_STATE["seed"]
+    custom = state.get("custom")
+    state["custom"] = custom if isinstance(custom, dict) else {}
+    return state
+
+
+def resolve(state):
+    preset = PRESETS[state["preset"]]
+    seed = state["seed"] if preset.get("dynamic") else preset["seed"]
+    palette = make_palette(seed, preset["dark"], preset.get("neutral", False))
+    for role, value in state["custom"].items():
+        if role in COLOR_ROLES:
+            try:
+                palette[role] = normalize_hex(value)
+            except ValueError:
+                continue
+    palette["magenta"] = palette["primary"]
+    palette["brightBlack"] = palette["faint"]
+    palette["brightWhite"] = palette["text"]
+    palette["primaryText"] = contrast_color(palette["primary"])
+    palette["accentText"] = contrast_color(palette["accent"])
+    palette["preset"] = state["preset"]
+    palette["presetName"] = preset["name"]
+    return palette
+
+
+def patch_key_values(path, values):
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+    except FileNotFoundError:
+        return False
+    changed = False
+    for index, line in enumerate(lines):
+        for key, value in values.items():
+            pattern = rf"^(\s*{re.escape(key)}\s*=\s*)0x[0-9a-fA-F]{{8}}(.*)$"
+            updated, count = re.subn(pattern, rf"\g<1>{value}\g<2>", line)
+            if count and updated != line:
+                lines[index] = updated
+                changed = True
+                break
+    if changed:
+        path.write_text("".join(lines), encoding="utf-8")
+    return changed
+
+
+def mango_hex(value):
+    return "0x" + value.lstrip("#") + "ff"
+
+
+def sync_mango(palette):
+    path = HOME / ".config/mango/config.toml"
+    changed = patch_key_values(path, {
+        "root_color": mango_hex(palette["background"]),
+        "border_color": mango_hex(palette["border"]),
+        "focus_color": mango_hex(palette["primary"]),
+        "urgent_color": mango_hex(palette["danger"]),
+        "split_color": mango_hex(palette["accent"]),
+    })
+    if changed and shutil.which("mmsg"):
+        subprocess.run(["mmsg", "dispatch", "reload_config"], stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, timeout=5, check=False)
+    return changed
+
+
+def sync_alacritty(palette):
+    path = HOME / ".config/alacritty/alacritty.toml"
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+    except FileNotFoundError:
+        return False
+    values = {
+        "primary": {"background": palette["background"], "foreground": palette["text"]},
+        "cursor": {"text": palette["background"], "cursor": palette["primary"]},
+        "selection": {"text": palette["text"], "background": palette["surfaceHighest"]},
+        "normal": {
+            "black": palette["surfaceHigh"], "red": palette["red"],
+            "green": palette["green"], "yellow": palette["yellow"],
+            "blue": palette["blue"], "magenta": palette["magenta"],
+            "cyan": palette["cyan"], "white": palette["muted"],
+        },
+        "bright": {
+            "black": palette["brightBlack"], "red": palette["red"],
+            "green": palette["green"], "yellow": palette["yellow"],
+            "blue": palette["blue"], "magenta": palette["magenta"],
+            "cyan": palette["cyan"], "white": palette["brightWhite"],
+        },
+    }
+    section = ""
+    changed = False
+    for index, line in enumerate(lines):
+        match = re.match(r"\[colors\.([^]]+)\]", line)
+        if match:
+            section = match.group(1)
+            continue
+        if line.startswith("["):
+            section = ""
+        for key, value in values.get(section, {}).items():
+            pattern = rf"^(\s*{re.escape(key)}\s*=\s*)\"#[0-9a-fA-F]{{6}}\"(.*)$"
+            updated, count = re.subn(pattern, rf'\g<1>"{value}"\g<2>', line)
+            if count and updated != line:
+                lines[index] = updated
+                changed = True
+                break
+    if changed:
+        path.write_text("".join(lines), encoding="utf-8")
+    return changed
+
+
+def sync_starship(palette):
+    path = HOME / ".config/starship.toml"
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+    except FileNotFoundError:
+        return False
+    section = ""
+    keys = {
+        "character": {"success_symbol": palette["primary"], "error_symbol": palette["danger"], "vimcmd_symbol": palette["faint"]},
+        "directory": {"style": palette["text"]},
+        "git_branch": {"style": palette["accent"]},
+        "git_status": {"style": palette["warning"]},
+        "cmd_duration": {"style": palette["faint"]},
+        "status": {"style": palette["danger"]},
+    }
+    changed = False
+    for index, line in enumerate(lines):
+        match = re.match(r"\[([^]]+)\]", line)
+        if match:
+            section = match.group(1)
+        key = line.split("=", 1)[0].strip()
+        if key not in keys.get(section, {}):
+            continue
+        updated = re.sub(r"#[0-9a-fA-F]{6}", keys[section][key], line, count=1)
+        if updated != line:
+            lines[index] = updated
+            changed = True
+    if changed:
+        path.write_text("".join(lines), encoding="utf-8")
+    return changed
+
+
+def gtk_css(palette):
+    colors = {
+        "theme_bg_color": palette["surface"],
+        "theme_fg_color": palette["text"],
+        "theme_base_color": palette["background"],
+        "theme_text_color": palette["text"],
+        "theme_selected_bg_color": palette["primary"],
+        "theme_selected_fg_color": palette["primaryText"],
+        "window_bg_color": palette["surface"],
+        "window_fg_color": palette["text"],
+        "view_bg_color": palette["background"],
+        "view_fg_color": palette["text"],
+        "headerbar_bg_color": palette["surfaceHigh"],
+        "headerbar_fg_color": palette["text"],
+        "card_bg_color": palette["surfaceHigh"],
+        "card_fg_color": palette["text"],
+        "dialog_bg_color": palette["surfaceHigh"],
+        "dialog_fg_color": palette["text"],
+        "popover_bg_color": palette["surfaceHigh"],
+        "popover_fg_color": palette["text"],
+        "accent_bg_color": palette["accent"],
+        "accent_fg_color": palette["accentText"],
+        "accent_color": palette["primary"],
+        "destructive_bg_color": palette["danger"],
+        "destructive_fg_color": contrast_color(palette["danger"]),
+        "destructive_color": palette["danger"],
+        "success_bg_color": palette["success"],
+        "success_fg_color": contrast_color(palette["success"]),
+        "success_color": palette["success"],
+        "warning_bg_color": palette["warning"],
+        "warning_fg_color": contrast_color(palette["warning"]),
+        "warning_color": palette["warning"],
+        "error_bg_color": palette["danger"],
+        "error_fg_color": contrast_color(palette["danger"]),
+        "error_color": palette["danger"],
+        "borders": palette["border"],
+        "unfocused_borders": palette["border"],
+    }
+    return "\n".join(f"@define-color {name} {value};" for name, value in colors.items()) + "\n"
+
+
+def sync_gtk(palette):
+    write_text(GTK_CACHE, gtk_css(palette), atomic=True)
+    scheme = "prefer-dark" if palette["dark"] else "prefer-light"
+    theme = "Adwaita-dark" if palette["dark"] else "Adwaita"
+    for version in ("3.0", "4.0"):
+        path = HOME / f".config/gtk-{version}/settings.ini"
+        text = path.read_text(encoding="utf-8") if path.exists() else "[Settings]\n"
+        text = re.sub(r"(?m)^gtk-theme-name=.*$", f"gtk-theme-name={theme}", text)
+        text = re.sub(r"(?m)^gtk-application-prefer-dark-theme=.*$",
+                      f"gtk-application-prefer-dark-theme={1 if palette['dark'] else 0}", text)
+        write_text(path, text)
+        import_path = HOME / f".config/gtk-{version}/gtk.css"
+        write_text(import_path, f'@import url("file://{GTK_CACHE}");\n')
+    if shutil.which("gsettings") and os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
+        for key, value in (("color-scheme", scheme), ("gtk-theme", theme)):
+            subprocess.run(["gsettings", "set", "org.gnome.desktop.interface", key, value],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, check=False)
+
+
+def sync_rofi(palette):
+    colors = {
+        "qsBackground": palette["surface"],
+        "qsSurfaceHigh": palette["surfaceHigh"],
+        "qsPrimary": palette["primary"],
+        "qsPrimaryText": palette["primaryText"],
+        "qsText": palette["text"],
+        "qsMuted": palette["muted"],
+        "qsFaint": palette["faint"],
+        "qsBorder": palette["border"],
+    }
+    content = "* {\n" + "".join(f"    {name}: {value};\n" for name, value in colors.items()) + "}\n"
+    write_text(ROFI_CACHE, content, atomic=True)
+
+
+def sync(state, apply_system=True):
+    palette = resolve(state)
+    write_json(THEME_FILE, palette, atomic=True)
+    write_json(ACCENT_FILE, {"primary": palette["primary"], "accent": palette["accent"]}, atomic=True)
+    if apply_system:
+        sync_mango(palette)
+        sync_alacritty(palette)
+        sync_starship(palette)
+        sync_gtk(palette)
+        sync_rofi(palette)
+    return palette
+
+
+def save_and_sync(state, apply_system=True):
+    write_json(STATE_FILE, state, atomic=True)
+    return sync(state, apply_system)
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Единая палитра Quickshell и системных приложений")
+    parser.add_argument("--no-apply", action="store_true", help="обновить только JSON, не меняя конфиги приложений")
+    subparsers = parser.add_subparsers(dest="command")
+    subparsers.add_parser("sync")
+    preset_parser = subparsers.add_parser("preset")
+    preset_parser.add_argument("id", choices=PRESETS)
+    color_parser = subparsers.add_parser("color")
+    color_parser.add_argument("role", choices=COLOR_ROLES)
+    color_parser.add_argument("value")
+    reset_color_parser = subparsers.add_parser("reset-color")
+    reset_color_parser.add_argument("role", choices=COLOR_ROLES)
+    subparsers.add_parser("reset")
+    wallpaper_parser = subparsers.add_parser("wallpaper")
+    wallpaper_parser.add_argument("path", nargs="?")
+    subparsers.add_parser("list")
+    subparsers.add_parser("state")
+    args = parser.parse_args()
+    state = load_state()
+
+    if args.command == "preset":
+        state["preset"] = args.id
+        palette = save_and_sync(state, not args.no_apply)
+    elif args.command == "color":
+        state["custom"][args.role] = normalize_hex(args.value)
+        palette = save_and_sync(state, not args.no_apply)
+    elif args.command == "reset-color":
+        state["custom"].pop(args.role, None)
+        palette = save_and_sync(state, not args.no_apply)
+    elif args.command == "reset":
+        state["custom"] = {}
+        palette = save_and_sync(state, not args.no_apply)
+    elif args.command == "wallpaper":
+        if args.path:
+            path = Path(args.path).expanduser()
+            if not path.is_file():
+                parser.error(f"файл не найден: {path}")
+            try:
+                state["seed"] = extract_seed(path)
+            except (OSError, ValueError) as error:
+                print(f"qs-theme: {error}", file=sys.stderr)
+                return 1
+        palette = save_and_sync(state, not args.no_apply)
+    elif args.command == "list":
+        for preset_id, preset in PRESETS.items():
+            print(f"{preset_id}\t{preset['name']}")
+        return 0
+    elif args.command == "state":
+        print(json.dumps({"settings": state, "palette": resolve(state)}, ensure_ascii=False, indent=2))
+        return 0
+    else:
+        palette = save_and_sync(state, not args.no_apply)
+
+    print(json.dumps({"preset": palette["preset"], "name": palette["presetName"],
+                      "custom": state["custom"], "colors": palette}, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except ValueError as error:
+        print(f"qs-theme: {error}", file=sys.stderr)
+        sys.exit(2)

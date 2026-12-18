@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+
+if command -v thunar &>/dev/null; then
+    exec thunar "$@"
+else
+    echo "thunar: command not found. Please install thunar (e.g. pacman -S thunar)." >&2
+    exit 1
+fi

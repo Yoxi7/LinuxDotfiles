@@ -1,0 +1,48 @@
+add_newline = true
+
+format = """
+$directory$git_branch$git_status$cmd_duration$status
+$character"""
+
+[character]
+success_symbol = "[❯](bold #d5d2c3)"
+error_symbol = "[❯](bold #ffb4ab)"
+vimcmd_symbol = "[❮](bold #817f74)"
+
+[directory]
+truncation_length = 3
+truncation_symbol = "…/"
+truncate_to_repo = false
+home_symbol = "~"
+style = "bold #e9e9e7"
+format = "[$path]($style) "
+
+[git_branch]
+symbol = " "
+style = "#c1ba9a"
+format = "[$symbol$branch]($style) "
+
+[git_status]
+style = "#e8c787"
+format = "[$all_status$ahead_behind]($style) "
+conflicted = "= "
+ahead = "⇡${count} "
+behind = "⇣${count} "
+diverged = "⇕ "
+untracked = "? "
+stashed = "≡ "
+modified = "! "
+staged = "+ "
+renamed = "» "
+deleted = "× "
+
+[cmd_duration]
+min_time = 2_000
+style = "#817f74"
+format = "[$duration]($style) "
+
+[status]
+disabled = false
+style = "#ffb4ab"
+symbol = "✘ "
+format = "[$symbol$status]($style) "

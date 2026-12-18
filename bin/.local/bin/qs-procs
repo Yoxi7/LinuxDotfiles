@@ -1,0 +1,36 @@
+#!/usr/bin/env python3
+"""Return a JSON mapping of terminal PIDs to foreground process names."""
+
+import sys
+import os
+import json
+import subprocess
+
+def get_child_process(pid_str):
+    try:
+        pid = int(pid_str)
+        children = subprocess.check_output(
+            ["pgrep", "-P", str(pid)],
+            text=True, stderr=subprocess.DEVNULL
+        ).strip().split()
+        if children:
+            target_pid = children[-1]
+        else:
+            target_pid = str(pid)
+
+        with open(f"/proc/{target_pid}/comm", "r", encoding="utf-8") as f:
+            return f.read().strip()
+    except Exception:
+        return ""
+
+def main():
+    pids = sys.argv[1:]
+    res = {}
+    for p in pids:
+        cmd = get_child_process(p)
+        if cmd:
+            res[p] = cmd
+    print(json.dumps(res))
+
+if __name__ == "__main__":
+    main()

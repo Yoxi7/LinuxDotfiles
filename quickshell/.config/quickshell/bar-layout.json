@@ -1,0 +1,35 @@
+{
+  "primary": {
+    "left": [
+      "tags",
+      "+layout",
+      "title"
+    ],
+    "center": [
+      "launcher",
+      "+clock",
+      "media",
+      "kbd",
+      "stats"
+    ],
+    "right": [
+      "recording",
+      "pomodoro",
+      "tray",
+      "status"
+    ]
+  },
+  "secondary": {
+    "left": [
+      "tags",
+      "title"
+    ],
+    "center": [
+      "layout",
+      "+clock"
+    ],
+    "right": [
+      "stats"
+    ]
+  }
+}

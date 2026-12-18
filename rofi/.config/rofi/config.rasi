@@ -1,0 +1,92 @@
+@import "~/.cache/qs-lite/rofi.rasi"
+
+configuration {
+    font: "Noto Sans 12";
+    show-icons: false;
+    disable-history: true;
+}
+
+window {
+    width: 720px;
+    location: center;
+    anchor: center;
+    border: 1px;
+    border-radius: 18px;
+    border-color: @qsBorder;
+    background-color: @qsBackground;
+    padding: 12px;
+}
+
+mainbox {
+    children: [ inputbar, listview ];
+    spacing: 10px;
+    background-color: transparent;
+}
+
+inputbar {
+    children: [ prompt, entry ];
+    padding: 10px 12px;
+    border-radius: 12px;
+    background-color: @qsSurfaceHigh;
+}
+
+prompt {
+    padding: 0 12px 0 0;
+    background-color: transparent;
+    text-color: @qsPrimary;
+    font: "Noto Sans Medium 12";
+}
+
+entry {
+    placeholder: "Начни вводить название";
+    placeholder-color: @qsMuted;
+    background-color: transparent;
+    text-color: @qsText;
+    cursor: text;
+}
+
+listview {
+    lines: 6;
+    fixed-height: false;
+    dynamic: true;
+    spacing: 4px;
+    scrollbar: true;
+    border: 0;
+    background-color: transparent;
+}
+
+element {
+    padding: 10px 12px;
+    border-radius: 10px;
+    background-color: transparent;
+    text-color: @qsText;
+}
+
+element normal.normal {
+    background-color: transparent;
+    text-color: @qsText;
+}
+
+element alternate.normal {
+    background-color: transparent;
+    text-color: @qsText;
+}
+
+element selected.normal {
+    background-color: @qsPrimary;
+    text-color: @qsPrimaryText;
+}
+
+element-text {
+    background-color: transparent;
+    text-color: inherit;
+    highlight: none;
+}
+
+scrollbar {
+    width: 4px;
+    border: 0;
+    handle-width: 4px;
+    handle-color: @qsFaint;
+    background-color: transparent;
+}
